@@ -1,4 +1,3 @@
-import "server-only";
 import { DocumentError, MAX_UNIT_CHARS, MAX_UNITS_PER_DOC, splitText, type Unit } from "./errors";
 import { readZipText } from "./zip";
 import { attr, child, findDeep, kids, parseXml, tagOf, textOf, type XNode } from "./xml";

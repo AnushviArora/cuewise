@@ -1,5 +1,6 @@
 import { ApiRequestError, askLecture, embedTexts } from "@/lib/ai/client";
 import type { AskRequest, AskSource } from "@/lib/ai/contracts";
+import { UserError } from "@/lib/errors";
 import { checkParts, displayFileName } from "./citations";
 import { getLectureContext } from "./lectureContext";
 import { retrieve } from "./retrieve";
@@ -139,7 +140,7 @@ async function execute(
       phase: undefined,
       error: stopped
         ? "Stopped. Try again."
-        : e instanceof Error && e.message
+        : e instanceof UserError && e.message
           ? e.message
           : "Something went wrong. Please try again.",
     });

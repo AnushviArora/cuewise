@@ -1,4 +1,3 @@
-import "server-only";
 import { DocumentError, MAX_UNIT_CHARS, MAX_UNITS_PER_DOC, splitText, type Unit } from "./errors";
 
 /** Decodes an uploaded text file. Binary files are refused instead of turned into garbage. */

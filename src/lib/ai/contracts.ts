@@ -19,7 +19,19 @@ export interface TranscribeResponse {
   cues: { start: number; end: number; text: string }[];
 }
 
-/** POST /api/slides — multipart: one or more `slides` (PDF) fields, plus `courseName`. */
+/** POST /api/slides — the text of each document (read in the browser), checked for terms. */
+export interface TermsRequest {
+  courseName: string;
+  documents: { name: string; text: string }[];
+  /** Code files already gave names, so a failed check isn't a total failure. */
+  hasCodeTerms: boolean;
+}
+export interface TermsResponse {
+  /** One entry per document, in order. `terms` is null when its check failed. */
+  lists: { name: string; terms: SlideTerm[] | null }[];
+}
+
+/** What reading the documents produces (built in the browser). */
 export interface SlidesResponse {
   /** Merged and de-duplicated across all documents, most relevant first. */
   terms: SlideTerm[];
@@ -42,23 +54,6 @@ export interface CorrectRequest {
 /** Validated edits (without ids); the browser applies them to the cues. */
 export interface CorrectResponse {
   edits: Omit<CaptionEdit, "id">[];
-}
-
-/** POST /api/review — find likely-wrong terms (names, jargon) in captions. */
-export interface ReviewRequest {
-  courseName: string;
-  cues: CaptionCue[];
-  /** Plain text extracted from slides, used to bias spelling of jargon. */
-  slideText?: string;
-}
-export interface ReviewSuggestion {
-  cueId: string;
-  original: string;
-  suggested: string;
-  reason: string;
-}
-export interface ReviewResponse {
-  suggestions: ReviewSuggestion[];
 }
 
 /** POST /api/embed — turn texts into vectors for finding the most relevant lecture passages. */

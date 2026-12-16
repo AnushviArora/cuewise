@@ -143,3 +143,22 @@ export async function embed(texts: string[], signal?: AbortSignal): Promise<numb
     return embedding.map((x) => Math.round((x / norm) * 1e4) / 1e4);
   });
 }
+
+/** OpenAI's free moderation check. One result per input text, in order. */
+export async function moderate(texts: string[], signal?: AbortSignal) {
+  const res = await guarded(() =>
+    fetch(`${BASE}/moderations`, {
+      method: "POST",
+      signal: withTimeout(signal, MODERATION_TIMEOUT_MS),
+      headers: { Authorization: `Bearer ${getOpenAIKey()}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "omni-moderation-latest", input: texts }),
+    }),
+  );
+  const json = (await res.json()) as { results?: { flagged: boolean; categories?: Record<string, boolean> }[] };
+  if (json.results?.length !== texts.length) throw new OpenAIError(502, "incomplete moderation reply", "bad_output");
+  return json.results.map((r) => ({
+    flagged: r.flagged,
+    selfHarm: Object.entries(r.categories ?? {}).some(([name, hit]) => hit && name.startsWith("self-harm")),
+  }));
+}
+const MODERATION_TIMEOUT_MS = 15_000;

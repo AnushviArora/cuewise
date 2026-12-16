@@ -2,13 +2,10 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { MissingKeyError } from "./env";
 
-/** Placeholder response for routes whose AI feature isn't built yet. */
-export function notImplemented(feature: string) {
-  return NextResponse.json(
-    { error: "not_implemented", message: `${feature} isn’t available yet.` },
-    { status: 501 },
-  );
-}
+const UNAVAILABLE = "Cuewise’s AI service isn’t available right now. Please try again later.";
+
+/** Removes anything that looks like an API key before it reaches the server log. */
+export const redact = (s: string) => s.replace(/sk-[A-Za-z0-9_\-*]{4,}/g, "sk-[hidden]");
 
 /** An error from OpenAI, carrying its HTTP status. */
 export class OpenAIError extends Error {
@@ -29,35 +26,29 @@ export function badRequest(message: string) {
 /** Maps any thrown error to a friendly JSON response. Never leaks the key or raw upstream bodies. */
 export function apiError(err: unknown) {
   if (err instanceof MissingKeyError) {
-    return NextResponse.json(
-      {
-        error: "missing_api_key",
-        message:
-          "The OpenAI API key isn’t set. Add OPENAI_API_KEY to .env.local, then restart the dev server.",
-      },
-      { status: 503 },
-    );
+    console.error("[api] OPENAI_API_KEY is not set (see .env.example).");
+    return NextResponse.json({ error: "unavailable", message: UNAVAILABLE }, { status: 503 });
   }
   if (err instanceof OpenAIError) {
     const s = err.status;
     const message =
       err.kind === "timeout"
-        ? "OpenAI took too long to answer. Nothing was lost. Try again in a moment."
+        ? "The AI took too long to answer. Nothing was lost. Try again in a moment."
         : err.kind === "truncated" || err.kind === "bad_output"
           ? "The AI’s answer came back incomplete. Nothing was lost. Try again; it will check in smaller pieces."
           : s === 401
-        ? "OpenAI rejected the API key. Check OPENAI_API_KEY in .env.local."
+        ? UNAVAILABLE
         : s === 429
-          ? "OpenAI is rate-limiting this key or the account is out of credit. Wait a moment and retry, or check your billing."
+          ? "The AI service is busy right now. Please try again in a little while."
           : s === 413
-            ? "That audio chunk was too large for OpenAI. Try a shorter clip."
+            ? "That audio was too large. Try a shorter clip."
             : s >= 500
-              ? "OpenAI is having trouble right now. Please try again in a moment."
-              : "OpenAI couldn’t process that request. Please try again.";
-    console.error(`[openai] ${s}: ${err.message}`);
+              ? "The AI service is having trouble right now. Please try again in a moment."
+              : "That request couldn’t be processed. Please try again.";
+    console.error(`[openai] ${s}: ${redact(err.message)}`);
     return NextResponse.json({ error: "openai_error", message }, { status: s === 401 ? 502 : s });
   }
-  console.error("[api]", err);
+  console.error("[api]", redact(err instanceof Error ? (err.stack ?? err.message) : String(err)));
   return NextResponse.json(
     { error: "internal", message: "Something went wrong on our side. Please try again." },
     { status: 500 },

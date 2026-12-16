@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiRequestError, correctCues, extractSlideTerms, transcribeChunk } from "@/lib/ai/client";
 import type { SlidesResponse } from "@/lib/ai/contracts";
+import { UserError } from "@/lib/errors";
 import { extractAudioChunks } from "@/lib/audio/extract";
 import { cacheGet, cacheSet, fingerprint } from "@/lib/cache";
 import { registerLectureContext } from "@/lib/ask/lectureContext";
 import { cleanEdits, withStableIds } from "@/lib/captions/corrections";
+import { stitch, type Piece } from "@/lib/captions/stitch";
 import type { CaptionCue, CaptionEdit, CaptionResult, SlidePage, SlideTerm } from "@/lib/captions/types";
 import type { Lecture } from "@/lib/lecture-context";
 import { formatEta, secs } from "@/lib/time";
@@ -86,7 +88,7 @@ async function withRetry<T>(run: () => Promise<T>, signal: AbortSignal): Promise
   }
 }
 
-const friendly = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
+const friendly = (e: unknown, fallback: string) => (e instanceof UserError && e.message ? e.message : fallback);
 const roundTimes = (t: Record<string, number>) =>
   JSON.stringify(Object.fromEntries(Object.entries(t).map(([k, v]) => [k, secs(v)])));
 
@@ -185,7 +187,7 @@ export function useCaptionPipeline(lecture: Lecture | null) {
             set({ status: "running", step, detail: "Preparing audio" });
             const chunks = await extractAudioChunks(lecture.video);
             if (!live()) return;
-            const segments: { start: number; end: number; text: string }[] = [];
+            const pieces: Piece[] = chunks.map((c) => ({ offset: c.offset, overlap: c.overlap, segments: [] }));
             let finished = 0;
             const say = () => {
               const left = chunks.length - finished;
@@ -211,9 +213,11 @@ export function useCaptionPipeline(lecture: Lecture | null) {
                     () => transcribeChunk(chunks[i].blob, lecture.courseName, signal),
                     signal,
                   );
-                  for (const c of cues) {
-                    segments.push({ start: c.start + chunks[i].offset, end: c.end + chunks[i].offset, text: c.text });
-                  }
+                  pieces[i].segments = cues.map((c) => ({
+                    start: c.start + chunks[i].offset,
+                    end: c.end + chunks[i].offset,
+                    text: c.text,
+                  }));
                   finished++;
                   say();
                 } catch (e) {
@@ -223,9 +227,9 @@ export function useCaptionPipeline(lecture: Lecture | null) {
             );
             if (!live()) return;
             if (errors.length) throw errors[0];
-            const cues = toCues(segments);
+            const cues = toCues(stitch(pieces));
             if (cues.length === 0) {
-              throw new Error("No speech was found in this video. Check that it has an audible audio track.");
+              throw new UserError("No speech was found in this video. Check that it has an audible audio track.");
             }
             mem.cues = cues;
             times.transcription = performance.now() - t0;

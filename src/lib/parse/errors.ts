@@ -1,5 +1,7 @@
+import { UserError } from "@/lib/errors";
+
 /** A document couldn't be read. The message is safe to show to the person who uploaded it. */
-export class DocumentError extends Error {}
+export class DocumentError extends UserError {}
 
 /** Every passage is kept small so each stays focused (the Ask feature embeds them one by one). */
 export const MAX_UNIT_CHARS = 1_100;

@@ -1,11 +1,15 @@
-const SAMPLE_RATE = 16_000; // plenty for speech, and keeps files small
-/** 10 min of 16 kHz mono 16-bit WAV ≈ 19 MB — safely under OpenAI's 25 MB limit. */
-export const CHUNK_SECONDS = 600;
+import { UserError } from "@/lib/errors";
+import { CHUNK_SECONDS, MAX_LECTURE_MINUTES, OVERLAP_SECONDS, SAMPLE_RATE } from "./limits";
+
+/** A chunk may end up to this much early, to cut in a pause instead of mid-word. */
+const CUT_SEARCH_SECONDS = 5;
 
 export interface AudioChunk {
   blob: Blob;
   /** Where this chunk starts in the video, in seconds. */
   offset: number;
+  /** Seconds at its start that repeat the end of the previous chunk. */
+  overlap: number;
 }
 
 function encodeWav(samples: Float32Array): Blob {
@@ -31,6 +35,22 @@ function encodeWav(samples: Float32Array): Blob {
   return new Blob([buf], { type: "audio/wav" });
 }
 
+/** The middle of the quietest 0.2 s in the few seconds before `limit`. */
+function quietCut(samples: Float32Array, limit: number, rate: number): number {
+  const win = Math.round(rate * 0.2);
+  let best = limit;
+  let lowest = Infinity;
+  for (let at = limit - CUT_SEARCH_SECONDS * rate; at + win <= limit; at += win) {
+    let energy = 0;
+    for (let i = at; i < at + win; i++) energy += samples[i] * samples[i];
+    if (energy < lowest) {
+      lowest = energy;
+      best = at + Math.floor(win / 2);
+    }
+  }
+  return best;
+}
+
 /**
  * Decodes the video's audio track in the browser and returns 16 kHz mono WAV chunks.
  * The video itself never leaves the device — only these small audio chunks are sent.
@@ -43,11 +63,17 @@ export async function extractAudioChunks(file: File): Promise<AudioChunk[]> {
   try {
     decoded = await ctx.decodeAudioData(await file.arrayBuffer());
   } catch {
-    throw new Error(
+    throw new UserError(
       "Couldn’t read the audio from this video. It may have no audio track, or be too large for the browser to decode — try a shorter clip.",
     );
   } finally {
     void ctx.close();
+  }
+
+  if (decoded.duration > MAX_LECTURE_MINUTES * 60) {
+    throw new UserError(
+      `This lecture is ${Math.ceil(decoded.duration / 60)} minutes long. The limit is ${MAX_LECTURE_MINUTES} minutes, so split it and upload one part.`,
+    );
   }
 
   // Mix down to mono.
@@ -59,11 +85,15 @@ export async function extractAudioChunks(file: File): Promise<AudioChunk[]> {
 
   const size = CHUNK_SECONDS * decoded.sampleRate;
   const chunks: AudioChunk[] = [];
-  for (let start = 0; start < mono.length; start += size) {
+  for (let start = 0; start < mono.length; ) {
+    const end = start + size >= mono.length ? mono.length : quietCut(mono, start + size, decoded.sampleRate);
     chunks.push({
-      blob: encodeWav(mono.subarray(start, start + size)),
+      blob: encodeWav(mono.subarray(start, end)),
       offset: start / decoded.sampleRate,
+      overlap: start === 0 ? 0 : OVERLAP_SECONDS,
     });
+    if (end === mono.length) break;
+    start = end - OVERLAP_SECONDS * decoded.sampleRate;
   }
   return chunks;
 }

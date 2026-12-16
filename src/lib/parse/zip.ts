@@ -1,4 +1,3 @@
-import "server-only";
 import { unzipSync } from "fflate";
 import { DocumentError } from "./errors";
 

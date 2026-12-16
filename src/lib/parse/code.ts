@@ -1,4 +1,3 @@
-import "server-only";
 import type { CodeLanguage } from "@/lib/documents";
 import type { SlideTerm } from "@/lib/captions/types";
 import { MAX_UNITS_PER_DOC, type Unit } from "./errors";

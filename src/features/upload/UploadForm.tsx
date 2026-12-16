@@ -1,5 +1,7 @@
 "use client";
 
+import { MAX_LECTURE_MINUTES } from "@/lib/audio/limits";
+import { documentContentProblem, videoContentProblem } from "@/lib/fileCheck";
 import { motion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState, type FormEvent } from "react";
@@ -48,6 +50,11 @@ export function UploadForm() {
     if (submitting.current) return;
     submitting.current = true;
     try {
+      const videoProblem = await videoContentProblem(video as File);
+      const slideProblems = (await Promise.all(slides.map(documentContentProblem))).filter((m) => m !== null);
+      setErrors({ course: null, video: videoProblem });
+      setSlideMessages(slideProblems);
+      if (videoProblem || slideProblems.length) return;
       const id = await setLecture({ courseName: course, video: video as File, slides });
       router.push(`/lecture/${id}`);
     } finally {
@@ -107,7 +114,7 @@ export function UploadForm() {
           <div id="video-field">
             <FileDropzone
               label="Lecture video"
-              hint="MP4, up to 2 GB"
+              hint={`MP4, up to 2 GB and ${MAX_LECTURE_MINUTES} minutes`}
               accept="video/mp4,.mp4"
               icon={<VideoIcon />}
               file={video}

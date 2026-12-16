@@ -1,30 +1,24 @@
 import { NextResponse } from "next/server";
-import { extractText, getDocumentProxy } from "unpdf";
-import type { SlidesResponse } from "@/lib/ai/contracts";
-import type { SlidePage, SlideTerm, SlideTermKind } from "@/lib/captions/types";
+import type { TermsRequest, TermsResponse } from "@/lib/ai/contracts";
+import type { SlideTerm, SlideTermKind } from "@/lib/captions/types";
+import { ACCEPTED_LABEL, docKindOf } from "@/lib/documents";
+import { MAX_CHARS_PER_DOC, TOTAL_CHAR_BUDGET } from "@/lib/parse/limits";
 import { getOpenAIKey } from "@/lib/server/env";
-import { apiError, badRequest, OpenAIError } from "@/lib/server/http";
+import { rateLimit } from "@/lib/server/rateLimit";
+import { apiError, badRequest, OpenAIError, redact } from "@/lib/server/http";
 import { chatJsonRaw } from "@/lib/server/openai";
-import { DOC_LIMITS, docKindOf, validateDocument, type DocKind } from "@/lib/documents";
-import { DocumentError, parseDocument, type Unit } from "@/lib/server/documents";
 import { MAX_SLIDES_FILES } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
 /**
- * Each document is checked in its own small request (several run at once), instead of one
- * huge request for everything. That keeps replies short, fast and impossible to cut off.
+ * The browser reads the documents and sends only their text. Each one is checked in its own
+ * small OpenAI request (several run at once), so replies stay short and can't be cut off.
  */
-const TOTAL_CHAR_BUDGET = 120_000;
-const MAX_CHARS_PER_DOC = 30_000;
 const TERMS_PER_DOC = 60;
 const DOC_REPLY_TOKENS = 1_800;
 const PARALLEL_DOCS = 5;
-const MAX_TERMS = 150;
-/** Page text kept for answering questions (with slide numbers). */
-const MAX_PAGE_CHARS = 2_000;
-const MAX_PAGES_TOTAL_CHARS = 400_000;
 
 const SYSTEM = `You build a glossary from lecture documents (slides, lecture notes, handouts), to help fix speech-to-text errors.
 List words and short phrases that a speech recognizer would likely get wrong:
@@ -52,83 +46,6 @@ const SCHEMA = {
     },
   },
 } as const;
-
-/** Drops repeated headers/footers and tiny lines so the budget goes to real content. */
-function condense(pages: string[], seen: Set<string>): string {
-  const out: string[] = [];
-  for (const page of pages) {
-    for (const raw of page.split("\n")) {
-      const line = raw.replace(/\s+/g, " ").trim();
-      if (line.length < 3 || /^\d+$/.test(line)) continue;
-      const key = line.toLowerCase();
-      if (seen.has(key)) continue; // same line already seen in this or another document
-      seen.add(key);
-      out.push(line);
-    }
-  }
-  return out.join("\n");
-}
-
-/** Fair-share split: short documents keep all their text, long ones share what's left. */
-function allocate(lengths: number[], budget: number): number[] {
-  const order = lengths.map((len, i) => ({ len, i })).sort((a, b) => a.len - b.len);
-  const caps = new Array<number>(lengths.length).fill(0);
-  let left = budget;
-  order.forEach(({ len, i }, k) => {
-    const share = Math.floor(left / (order.length - k));
-    caps[i] = Math.min(len, share);
-    left -= caps[i];
-  });
-  return caps;
-}
-
-/** Per-page text for citing slide numbers. Lines repeated across many pages (headers/footers) are dropped. */
-function cleanPages(name: string, pages: string[]): SlidePage[] {
-  const rows = pages.map((p) => p.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean));
-  const freq = new Map<string, number>();
-  for (const ls of rows) for (const l of new Set(ls.map((x) => x.toLowerCase()))) freq.set(l, (freq.get(l) ?? 0) + 1);
-  const boilerplate = (l: string) =>
-    /^\d+$/.test(l) || (pages.length >= 4 && (freq.get(l.toLowerCase()) ?? 0) >= Math.max(3, pages.length * 0.4));
-  return rows
-    .map((ls, i) => ({ doc: name, page: i + 1, text: ls.filter((l) => !boilerplate(l)).join("\n").slice(0, MAX_PAGE_CHARS) }))
-    .filter((p) => p.text.replace(/\s+/g, "").length >= 20);
-}
-
-/**
- * Merges per-document term lists round-robin so every document is represented, then
- * de-duplicates (case/punctuation-insensitive), keeping each document's relevance order.
- */
-function mergeTerms(lists: SlideTerm[][]): SlideTerm[] {
-  const seen = new Set<string>();
-  const terms: SlideTerm[] = [];
-  for (let rank = 0; terms.length < MAX_TERMS; rank++) {
-    let any = false;
-    for (const list of lists) {
-      const t = list[rank];
-      if (!t) continue;
-      any = true;
-      const key = t.term.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      terms.push(t);
-      if (terms.length >= MAX_TERMS) break;
-    }
-    if (!any) break;
-  }
-  return terms;
-}
-
-interface Extracted {
-  name: string;
-  kind: DocKind;
-  /** Text per page (PDF) or per passage (other formats). */
-  pages: string[];
-  /** Non-PDF formats: passages with their locators ("Slide 7", "lines 12-30"). */
-  units?: Unit[];
-  /** Code files: names found in the file itself (no AI needed). */
-  codeTerms: SlideTerm[];
-  ok: boolean;
-}
 
 /** Runs `fn` over `items`, at most `limit` at a time, keeping result order. */
 async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
@@ -180,126 +97,43 @@ async function termsForDoc(
 }
 
 export async function POST(req: Request) {
+  const limited = rateLimit(req, "slides");
+  if (limited) return limited;
   try {
     const t0 = performance.now();
-    getOpenAIKey(); // fail fast with a friendly error before parsing documents
-    const form = await req.formData();
-    const files = form.getAll("slides").filter((f): f is File => f instanceof File && f.size > 0);
-    if (files.length === 0) return badRequest("No documents were provided.");
-    if (files.length > MAX_SLIDES_FILES) {
+    getOpenAIKey(); // fail fast with a friendly error
+    const body = (await req.json().catch(() => null)) as TermsRequest | null;
+    if (!body || !Array.isArray(body.documents) || body.documents.length === 0) return badRequest("Invalid request.");
+    if (body.documents.length > MAX_SLIDES_FILES) {
       return badRequest(`You can add up to ${MAX_SLIDES_FILES} documents.`);
     }
-    for (const f of files) {
-      const kind = docKindOf(f.name, f.type);
-      if (!kind) return badRequest(validateDocument(f) ?? "That file type isn’t supported.");
-      if (f.size > DOC_LIMITS[kind]) {
-        return badRequest(kind === "pdf" ? "A PDF is too large." : (validateDocument(f) ?? "A file is too large."));
-      }
+    let budget = TOTAL_CHAR_BUDGET;
+    const docs: { name: string; text: string }[] = [];
+    for (const d of body.documents) {
+      if (typeof d?.name !== "string" || typeof d.text !== "string" || !d.text) return badRequest("Invalid request.");
+      if (!docKindOf(d.name)) return badRequest(`That file type isn’t supported. Accepted: ${ACCEPTED_LABEL}.`);
+      const text = d.text.slice(0, Math.min(MAX_CHARS_PER_DOC, budget));
+      budget -= text.length;
+      if (text) docs.push({ name: d.name.slice(0, 200), text });
     }
-    const course = String(form.get("courseName") ?? "").slice(0, 120);
+    const course = String(body.courseName ?? "").slice(0, 120);
 
-    // Read all files in parallel; one unreadable file shouldn't sink the rest.
-    const extracted: Extracted[] = await Promise.all(
-      files.map(async (file): Promise<Extracted> => {
-        const kind = docKindOf(file.name, file.type) as DocKind;
-        if (kind !== "pdf") {
-          // PowerPoint, Word, Markdown, text and code: read as plain text, never executed.
-          try {
-            const parsed = await parseDocument(file, kind);
-            return { name: file.name, kind, pages: parsed.units.map((u) => u.text), units: parsed.units, codeTerms: parsed.terms, ok: true };
-          } catch (e) {
-            if (!(e instanceof DocumentError)) throw e;
-            return { name: file.name, kind, pages: [], units: [], codeTerms: [], ok: false };
-          }
-        }
-        try {
-          const pdf = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()));
-          const out = await extractText(pdf, { mergePages: false });
-          return { name: file.name, kind, pages: out.text, codeTerms: [], ok: true };
-        } catch {
-          return { name: file.name, kind, pages: [], codeTerms: [], ok: false };
-        }
-      }),
-    );
-    if (extracted.every((d) => !d.ok)) {
-      return badRequest(
-        extracted.every((d) => d.kind === "pdf")
-          ? "Those PDFs couldn’t be read. Try re-exporting them as PDF."
-          : "Those documents couldn’t be read. They may be corrupted, password-protected or empty.",
-      );
-    }
-
-    const seenLines = new Set<string>();
-    const docs = extracted.map((d) => ({
-      name: d.name,
-      // Judged before de-duplication, so a copy of another document isn't called "unreadable".
-      readable: d.pages.join("").replace(/\s+/g, "").length >= 20,
-      // Code files teach us names directly (below), so they skip the AI term extraction.
-      text: d.kind === "code" ? "" : condense(d.pages, seenLines),
-    }));
-    // Scanned/image-only documents have almost no text layer.
-    const readable = docs.filter((d) => d.readable);
-    const skipped = docs.filter((d) => !d.readable).map((d) => d.name);
-    const usable = readable.filter((d) => d.text.length > 0); // text left after de-dup
-    let budget = MAX_PAGES_TOTAL_CHARS;
-    const pages: SlidePage[] = [];
-    for (const d of extracted) {
-      if (!d.ok || !readable.some((r) => r.name === d.name)) continue;
-      const own: SlidePage[] = d.units
-        ? d.units.map((u, i) => ({ doc: d.name, page: i + 1, text: u.text, locator: u.locator }))
-        : cleanPages(d.name, d.pages);
-      for (const p of own) {
-        if (budget < p.text.length) break;
-        budget -= p.text.length;
-        pages.push(p);
-      }
-    }
-    // Names from code files (function, class and variable names), most important first.
-    const codeLists = extracted
-      .filter((d) => d.ok && d.kind === "code" && d.codeTerms.length > 0 && readable.some((r) => r.name === d.name))
-      .map((d) => d.codeTerms);
-    if (usable.length === 0) {
-      return NextResponse.json({
-        terms: mergeTerms(codeLists),
-        documentsUsed: readable.length,
-        skipped,
-        pages,
-      } satisfies SlidesResponse);
-    }
-
-    const caps = allocate(
-      usable.map((d) => Math.min(d.text.length, MAX_CHARS_PER_DOC)),
-      TOTAL_CHAR_BUDGET,
-    );
-    const t1 = performance.now();
-
-    const lists = await mapPool(usable, PARALLEL_DOCS, async (d, i) => {
+    let firstError: unknown;
+    const lists = await mapPool(docs, PARALLEL_DOCS, async (d) => {
       try {
-        return { name: d.name, terms: await termsForDoc(d.name, d.text.slice(0, caps[i]), course, req.signal) };
+        return { name: d.name, terms: await termsForDoc(d.name, d.text, course, req.signal) };
       } catch (e) {
         if (req.signal.aborted) throw e;
-        console.error(`[slides] "${d.name}" failed:`, e instanceof Error ? e.message : e);
-        return { name: d.name, terms: null, error: e };
+        console.error(`[slides] "${d.name}" failed:`, redact(e instanceof Error ? e.message : String(e)));
+        firstError ??= e;
+        return { name: d.name, terms: null };
       }
     });
-    const failed = lists.filter((l) => l.terms === null);
     // Only a failure when nothing at all (not even names from code files) could be learned.
-    if (failed.length === lists.length && codeLists.length === 0) throw (failed[0] as { error: unknown }).error;
+    if (lists.every((l) => l.terms === null) && !body.hasCodeTerms) throw firstError;
 
-    const terms = mergeTerms([...lists.map((l) => l.terms ?? []), ...codeLists]);
-    const t2 = performance.now();
-    console.info(
-      `[timing] slides: read ${files.length} files ${Math.round(t1 - t0)}ms, ` +
-        `terms (${usable.length} docs, ${caps.reduce((a, b) => a + b, 0)} chars) ${Math.round(t2 - t1)}ms, ` +
-        `${terms.length} terms${failed.length ? `, ${failed.length} failed` : ""}`,
-    );
-    return NextResponse.json({
-      terms,
-      documentsUsed: readable.length,
-      skipped,
-      failed: failed.map((f) => f.name),
-      pages,
-    } satisfies SlidesResponse);
+    console.info(`[timing] slides: terms for ${docs.length} docs ${Math.round(performance.now() - t0)}ms`);
+    return NextResponse.json({ lists } satisfies TermsResponse);
   } catch (e) {
     return apiError(e);
   }

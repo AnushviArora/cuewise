@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import type { CorrectRequest, CorrectResponse } from "@/lib/ai/contracts";
 import { validateEdits, type RawEdit } from "@/lib/captions/corrections";
+import { rateLimit } from "@/lib/server/rateLimit";
 import { apiError, badRequest } from "@/lib/server/http";
 import { chatJson } from "@/lib/server/openai";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
+
+const MAX_TERMS = 150;
+/** 30 captions are normally about 3,000 characters. */
+const MAX_CAPTION_CHARS = 12_000;
 
 const SYSTEM = `You fix speech-to-text errors in lecture captions using a glossary taken from the lecture's own slides.
 
@@ -45,6 +50,8 @@ const SCHEMA = {
 } as const;
 
 export async function POST(req: Request) {
+  const limited = rateLimit(req, "correct");
+  if (limited) return limited;
   try {
     const t0 = performance.now();
     const body = (await req.json().catch(() => null)) as CorrectRequest | null;
@@ -56,7 +63,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ edits: [] } satisfies CorrectResponse);
     }
 
-    const glossary = body.terms.map((t) => `- ${t.term} (${t.kind})`).join("\n");
+    if (body.terms.length > MAX_TERMS) return badRequest("Too many terms in one request.");
+    if (!body.cues.every((c) => typeof c?.text === "string" && typeof c.id === "string")) return badRequest("Invalid request.");
+    if (body.cues.reduce((n, c) => n + c.id.length + c.text.length, 0) > MAX_CAPTION_CHARS) {
+      return badRequest("Too much text in one request.");
+    }
+
+    const glossary = body.terms.map((t) => `- ${String(t?.term).slice(0, 100)} (${String(t?.kind).slice(0, 20)})`).join("\n");
     const captions = body.cues.map((c) => `[${c.id}] ${c.text}`).join("\n");
     const { edits } = await chatJson<{ edits: RawEdit[] }>({
       system: SYSTEM,

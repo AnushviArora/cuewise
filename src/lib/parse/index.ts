@@ -1,4 +1,3 @@
-import "server-only";
 import { codeLanguage, type DocKind } from "@/lib/documents";
 import type { SlideTerm } from "@/lib/captions/types";
 import { chunkCode, codeTerms } from "./code";
