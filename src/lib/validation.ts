@@ -26,7 +26,7 @@ export function validateVideo(file: File | null): string | null {
   if (!isMp4) return `“${file.name}” isn’t an MP4. Export or convert the lecture to .mp4 and try again.`;
   if (file.size === 0) return `“${file.name}” appears to be empty. Try exporting the video again.`;
   if (file.size > MAX_VIDEO_BYTES) {
-    return `That video is ${formatBytes(file.size)}. The limit is ${mb(MAX_VIDEO_BYTES)} — try compressing it first.`;
+    return `That video is ${formatBytes(file.size)}. The limit is ${mb(MAX_VIDEO_BYTES)} - try compressing it first.`;
   }
   return null;
 }

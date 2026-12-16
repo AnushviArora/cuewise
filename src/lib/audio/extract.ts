@@ -64,7 +64,7 @@ export async function extractAudioChunks(file: File): Promise<AudioChunk[]> {
     decoded = await ctx.decodeAudioData(await file.arrayBuffer());
   } catch {
     throw new UserError(
-      "Couldn’t read the audio from this video. It may have no audio track, or be too large for the browser to decode — try a shorter clip.",
+      "Couldn’t read the audio from this video. It may have no audio track, or be too large for the browser to decode - try a shorter clip.",
     );
   } finally {
     void ctx.close();

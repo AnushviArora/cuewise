@@ -7,7 +7,7 @@ import { Motion } from "@/components/Motion";
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Cuewise — accurate lecture captions",
+  title: "Cuewise - accurate lecture captions",
   description: "Publish accurate lecture captions and help students understand lectures faster.",
 };
 

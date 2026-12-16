@@ -319,7 +319,7 @@ export function VideoPlayer({ src, title, cues, settings, onSettingsChange, onAc
         {error && (
           <div role="alert" className="absolute inset-0 grid place-items-center bg-black/80 p-6 text-center">
             <p className="max-w-sm text-sm text-ink">
-              This video couldn’t be played. Your browser may not support its encoding — try
+              This video couldn’t be played. Your browser may not support its encoding - try
               re-exporting it as H.264 MP4.
             </p>
           </div>

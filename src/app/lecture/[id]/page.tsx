@@ -1,7 +1,7 @@
 import { Workspace } from "@/features/workspace/Workspace";
 import { parseQuestion, parseStart, parseTitle } from "@/lib/share";
 
-export const metadata = { title: "Lecture — Cuewise" };
+export const metadata = { title: "Lecture - Cuewise" };
 
 /** Shared link: /lecture/[id]?t=754. A bad or missing t just starts at 0:00. */
 export default async function LecturePage({
